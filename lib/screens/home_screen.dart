@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../services/audio_service.dart';
+import '../widgets/native_ad_widget.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -13,6 +14,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   bool _isLoading = false;
   String? _error;
   bool _showJoin = false;
+
   final TextEditingController _roomCodeCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
 
@@ -98,7 +100,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   }
 
   void _clickPrimary() {
-    HapticFeedback.mediumImpact(); 
+    HapticFeedback.mediumImpact();
   }
 
   void _clickSecondary() {
@@ -389,8 +391,10 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
             _buildBackground(),
             FadeTransition(opacity: _fadeIn, child: _buildBody(context)),
             _buildMenuIcon(context),
+            _buildSettingsIcon(context),
             if (_isLoading) const _LoadingOverlay(),
             if (_error != null) _buildErrorToast(context),
+            const NativeAdWidget(showImmediately: true),
           ],
         ),
       ),
@@ -427,6 +431,44 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
           width: 120,
           height: keyboardOpen ? 0 : null,
           fit: BoxFit.contain,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSettingsIcon(BuildContext context) {
+    final keyboardOpen = MediaQuery.of(context).viewInsets.bottom > 0;
+    return Positioned(
+      top: MediaQuery.of(context).padding.top + 20,
+      right: 20,
+      child: AnimatedOpacity(
+        duration: const Duration(milliseconds: 200),
+        opacity: keyboardOpen ? 0 : 1,
+        child: GestureDetector(
+          onTap: () {
+            _clickSecondary();
+            Navigator.pushNamed(context, '/settings');
+          },
+          child: Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              color: Colors.white.withOpacity(0.90),
+              shape: BoxShape.circle,
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withOpacity(0.15),
+                  blurRadius: 6,
+                  offset: const Offset(0, 2),
+                ),
+              ],
+            ),
+            child: const Icon(
+              Icons.settings_rounded,
+              color: Color(0xFF201658),
+              size: 24,
+            ),
+          ),
         ),
       ),
     );
@@ -471,35 +513,38 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          AnimatedBuilder(
-            animation: _floatCtrl,
-            builder: (_, child) {
-              return Transform.translate(
-                offset: Offset(0, _floatY.value),
-                child: Transform.rotate(
-                  angle: _floatRotate.value,
-                  child: child,
-                ),
-              );
-            },
-            child: Stack(
-              alignment: Alignment.bottomCenter,
-              children: [
-                Image.asset(
+          Stack(
+            alignment: Alignment.bottomCenter,
+            clipBehavior: Clip.none,
+            children: [
+              // Frame.png — ini yang dianimasikan (float + rotate)
+              AnimatedBuilder(
+                animation: _floatCtrl,
+                builder: (_, child) {
+                  return Transform.translate(
+                    offset: Offset(0, _floatY.value),
+                    child: Transform.rotate(
+                      angle: _floatRotate.value,
+                      child: child,
+                    ),
+                  );
+                },
+                child: Image.asset(
                   'assets/image/Frame.png',
                   width: w * 0.80,
                   fit: BoxFit.contain,
                 ),
-              ],
-            ),
-          ),
-          Positioned(
-            bottom: 0,
-            child: Image.asset(
-              'assets/image/dialogen.png',
-              width: 192,
-              fit: BoxFit.contain,
-            ),
+              ),
+              // dialogen.png — statis, TIDAK ikut animasi
+              Positioned(
+                bottom: 0,
+                child: Image.asset(
+                  'assets/image/dialogen.png',
+                  width: 192,
+                  fit: BoxFit.contain,
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: 16),
           RichText(

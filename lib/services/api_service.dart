@@ -1,9 +1,9 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
+import '../config/app_config.dart';
 
 class ApiService {
-  static const String _baseUrl =
-      'https://sadly-unblended-stooge.ngrok-free.dev/api';
+  static const String _baseUrl = AppConfig.apiBaseUrl;
 
   static final _headers = {
     'Content-Type': 'application/json',
@@ -175,19 +175,53 @@ class ApiService {
   }
 
   static Future<bool> checkUsername({
-  required String roomCode,
-  required String username,
-}) async {
-  final uri = Uri.parse('$_baseUrl/rooms/$roomCode/check-username')
-      .replace(queryParameters: {'username': username});
+    required String roomCode,
+    required String username,
+  }) async {
+    final uri = Uri.parse(
+      '$_baseUrl/rooms/$roomCode/check-username',
+    ).replace(queryParameters: {'username': username});
 
-  final response = await http.get(uri, headers: _headers);
-  if (response.statusCode == 200) {
-    final data = jsonDecode(response.body) as Map<String, dynamic>;
-    return (data['available'] as bool?) ?? false;
+    final response = await http.get(uri, headers: _headers);
+    if (response.statusCode == 200) {
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      return (data['available'] as bool?) ?? false;
+    }
+    return false;
   }
-  return false;
-}
+
+  // Tambah method baru
+  static Future<List<Map<String, dynamic>>> getRoomQuestions({
+    required String roomCode,
+  }) async {
+    final res = await http.get(
+      Uri.parse('$_baseUrl/rooms/$roomCode/questions'),
+      headers: _headers,
+    );
+    _checkStatus(res);
+
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    final questions = (data['questions'] as List<dynamic>)
+        .map((q) => q as Map<String, dynamic>)
+        .toList();
+
+    return questions;
+  }
+
+  static Future<int> nextQuestion({
+    required String roomCode,
+    required int questionIndex,
+  }) async {
+    final res = await http.post(
+      Uri.parse('$_baseUrl/rooms/$roomCode/next-question'),
+      headers: _headers,
+      body: jsonEncode({'question_index': questionIndex}),
+    );
+    _checkStatus(res);
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    return (data['server_time'] as num?)?.toInt() ??
+        DateTime.now().millisecondsSinceEpoch;
+  }
 
   // ── Helper: lempar exception kalau status bukan 2xx ──
   static void _checkStatus(http.Response res) {

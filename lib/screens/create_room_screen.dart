@@ -3,8 +3,8 @@ import 'package:dialogen_frontend/services/uuid_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../services/api_service.dart';
-
-// import 'dart:math' DIHAPUS — room code dibuat oleh Laravel, bukan Flutter
+import '../widgets/banner_ad_widget.dart';
+import '../services/ad_service.dart';
 
 class CreateRoomScreen extends StatefulWidget {
   const CreateRoomScreen({super.key});
@@ -132,7 +132,10 @@ class _CreateRoomScreenState extends State<CreateRoomScreen>
     });
 
     try {
-      final result = await ApiService.createRoom(username: username, uuid: uuid);
+      final result = await ApiService.createRoom(
+        username: username,
+        uuid: uuid,
+      );
       debugPrint('✅ UUID created: $uuid');
       if (!mounted) return;
 
@@ -335,6 +338,15 @@ class _CreateRoomScreenState extends State<CreateRoomScreen>
                 isInitializing: _isInitializing,
               ),
             if (_error != null) _buildToast(context),
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: BannerAdWidget(
+                adUnitId: AdService.instance.bannerCreateRoomAdUnitId,
+                showImmediately: true,
+              ),
+            ),
           ],
         ),
       ),

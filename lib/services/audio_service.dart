@@ -16,6 +16,10 @@ class AudioService with WidgetsBindingObserver {
 
   bool _appInForeground = true;
   bool _wasPlaying = false;
+  int _musicOpToken = 0;
+
+  int _beginMusicOp() => ++_musicOpToken;
+  bool _isLatestOp(int token) => token == _musicOpToken;
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -43,18 +47,20 @@ class AudioService with WidgetsBindingObserver {
   }
 
   Future<void> playMenuMusic() async {
+    final token = _beginMusicOp();
     try {
       await _bgPlayer.stop();
       await _bgPlayer.setVolume(1.0);
       await _bgPlayer.setAsset('assets/audio/backsound game.mp3');
       await _bgPlayer.setLoopMode(LoopMode.one);
-      if (_appInForeground) await _bgPlayer.play();
+      if (_appInForeground && _isLatestOp(token)) await _bgPlayer.play();
     } catch (e) {
       debugPrint('❌ playMenuMusic error: $e');
     }
   }
 
   Future<void> playLobbyMusic() async {
+    final token = _beginMusicOp();
     try {
       if (_bgPlayer.playing) {
         await _bgPlayer.setVolume(0.35);
@@ -63,19 +69,20 @@ class AudioService with WidgetsBindingObserver {
       await _bgPlayer.setVolume(0.35);
       await _bgPlayer.setAsset('assets/audio/backsound game.mp3');
       await _bgPlayer.setLoopMode(LoopMode.one);
-      if (_appInForeground) await _bgPlayer.play();
+      if (_appInForeground && _isLatestOp(token)) await _bgPlayer.play();
     } catch (e) {
       debugPrint('❌ playLobbyMusic error: $e');
     }
   }
 
   Future<void> playGameMusic() async {
+    final token = _beginMusicOp();
     try {
       await _bgPlayer.stop();
       await _bgPlayer.setVolume(1.0);
       await _bgPlayer.setAsset('assets/audio/sound playing game.mp3');
       await _bgPlayer.setLoopMode(LoopMode.one);
-      if (_appInForeground) await _bgPlayer.play();
+      if (_appInForeground && _isLatestOp(token)) await _bgPlayer.play();
     } catch (e) {
       debugPrint('❌ playGameMusic error: $e');
     }
@@ -127,25 +134,30 @@ class AudioService with WidgetsBindingObserver {
   }
 
   Future<void> pauseGameMusic() async {
+    _beginMusicOp(); // batalkan playX() lama yang masih tertunda
     await _bgPlayer.pause();
   }
 
   Future<void> resumeGameMusic() async {
+    final token = _beginMusicOp();
     if (!_appInForeground) return;
-    await _bgPlayer.play();
+    if (_isLatestOp(token)) await _bgPlayer.play();
   }
 
   Future<void> stopMusic() async {
+    _beginMusicOp();
     await _bgPlayer.stop();
   }
 
   Future<void> pauseMenuMusic() async {
+    _beginMusicOp();
     await _bgPlayer.pause();
   }
 
   Future<void> resumeMenuMusic() async {
+    final token = _beginMusicOp();
     if (!_appInForeground) return;
-    await _bgPlayer.play();
+    if (_isLatestOp(token)) await _bgPlayer.play();
   }
 
   Future<void> correctSound() async {

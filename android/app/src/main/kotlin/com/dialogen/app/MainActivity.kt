@@ -1,4 +1,4 @@
-package com.example.dialogen_frontend
+package com.dialogen.app
 
 import io.flutter.embedding.android.FlutterActivity
 

@@ -3,13 +3,14 @@ import 'dart:convert';
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:web_socket_channel/web_socket_channel.dart';
 import '../services/api_service.dart';
 import 'quiz_models.dart';
 import 'final_score_screen.dart';
+import 'Home_screen.dart';
 import '../widgets/chat_widget.dart';
 import '../services/chat_service.dart';
 import '../services/audio_service.dart';
+import '../services/websocket_service.dart';
 
 Color _hexToColor(String hex) {
   final h = hex.replaceAll('#', '');
@@ -19,18 +20,18 @@ Color _hexToColor(String hex) {
 class QuizData {
   final String question;
   final List<String> options;
-  final int correctAnswer;
+  final int correctOption;
   final String region;
 
   const QuizData({
     required this.question,
     required this.options,
-    required this.correctAnswer,
+    required this.correctOption,
     this.region = '',
   });
 
   static QuizData empty() =>
-      const QuizData(question: '', options: [], correctAnswer: 0);
+      const QuizData(question: '', options: [], correctOption: 0);
 }
 
 const _kIndigo900 = Color(0xFF1E1B4B);
@@ -57,6 +58,10 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
   bool _showPointsPopup = false;
   bool _showScoreboard = false;
   bool _showAnswerReveal = false;
+  bool _questionsLoaded = false;
+  bool _isShowingLeaveDialog = false;
+  bool _isLeaving = false;
+  String? _successMessage;
 
   int _currentQuestion = 1;
   int _timeLeft = 15;
@@ -65,10 +70,12 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
   int _pointsEarned = 0;
   int _correctAnswersCount = 0;
   int _countdownToNext = 5;
-  int? _selectedAnswer;
   int _myPlayerId = 0;
+  int _serverTimeDeltaMs = 0;
+  int? _selectedAnswer;
 
   static const int _totalQuestions = 10;
+  static const int _kDisplaySeconds = 15;
 
   QuizData _quizData = QuizData.empty();
 
@@ -79,14 +86,15 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
   Map<String, int> _rankBeforeAnswer = {};
 
   // ── WebSocket ──
-  WebSocketChannel? _wsChannel;
-  Timer? _pingTimer;
-  Timer? _reconnectTimer;
-  bool _isConnecting = false;
+  StreamSubscription<WsEvent>? _wsSub;
+  Timer? _questionFallbackTimer;
   DateTime? _questionStartTime;
   Timer? _timerTicker;
   bool _timeUpCalled = false;
   final GlobalKey<ChatWidgetState> _chatKey = GlobalKey();
+
+  List<Map<String, dynamic>> _aiQuestions = [];
+  String _category = 'Bahasa Jawa';
 
   @override
   void didChangeDependencies() {
@@ -100,6 +108,8 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
       _roomCode = (args['room_code'] as String?) ?? '';
       _isHost = (args['is_host'] as bool?) ?? false;
       _myPlayerId = (args['player_id'] as int?) ?? 0;
+      _category = (args['category'] as String?) ?? 'Bahasa Jawa';
+
       final rawTimeLimit = (args['time_limit'] ?? '2').toString();
       _timePerQuestion = switch (rawTimeLimit) {
         '1' => 5,
@@ -108,7 +118,13 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
         _ => 15,
       };
 
-      // Inisialisasi _playerResults dari daftar player lobby
+      // Soal sudah ada dari lobby — tidak perlu fetch lagi
+      final rawQuestions = (args['questions'] as List<dynamic>?) ?? [];
+      _aiQuestions = rawQuestions
+          .map((q) => Map<String, dynamic>.from(q as Map))
+          .toList();
+      _questionsLoaded = _aiQuestions.isNotEmpty;
+
       final rawPlayers = (args['players'] as List<dynamic>?) ?? [];
       _playerResults = rawPlayers.map((p) {
         final m = p as Map<String, dynamic>;
@@ -116,7 +132,7 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
           username: (m['username'] as String?) ?? '',
           score: 0,
           lastChange: 0,
-          colorAvatar: (m['color_avatar'] as String?) ?? '#FFB4B4', // ← baru
+          colorAvatar: (m['color_avatar'] as String?) ?? '#FFB4B4',
           lobbyPosition: (m['lobby_position'] as int?) ?? 0,
         );
       }).toList();
@@ -133,86 +149,89 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
     }
 
     _initAnimations();
-    _subscribeToRoom();
-    Future.delayed(const Duration(seconds: 1), _loadDummyQuestion);
-  }
+    AudioService.instance.pauseGameMusic();
+    _wsSub = WebSocketService.instance.events.listen(_handleWsEvent);
+    WebSocketService.instance.connect(_roomCode);
 
-  Future<void> _subscribeToRoom() async {
-    if (_isConnecting || _roomCode.isEmpty) return;
-    _isConnecting = true;
-
-    try {
-      final wsUrl = Uri(
-        scheme: 'wss',
-        host: 'sadly-unblended-stooge.ngrok-free.dev',
-        path: '/app/5u3vaknnu3frlupnrnay',
-        queryParameters: {
-          'protocol': '7',
-          'client': 'flutter',
-          'version': '1.0',
-          'flash': 'false',
-        },
-      );
-
-      _wsChannel?.sink.close();
-      _wsChannel = WebSocketChannel.connect(wsUrl);
-
-      _wsChannel!.stream.listen(
-        (msg) => _handleWsMessage(msg as String),
-        onError: (_) => _scheduleReconnect(),
-        onDone: () => _scheduleReconnect(),
-      );
-
-      await Future.delayed(const Duration(milliseconds: 800));
-
-      _wsChannel!.sink.add(
-        jsonEncode({
-          'event': 'pusher:subscribe',
-          'data': {'channel': 'room.$_roomCode'},
-        }),
-      );
-    } catch (_) {
-      _scheduleReconnect();
-    } finally {
-      _isConnecting = false;
+    if (_isHost) {
+      _broadcastFirstQuestion();
     }
   }
 
-  void _scheduleReconnect() {
+  Future<void> _broadcastFirstQuestion() async {
+    // Tidak perlu polling _questionsLoaded — soal sudah ada dari args
+    // Beri waktu WS player lain subscribe
+    await Future.delayed(const Duration(seconds: 2));
     if (!mounted) return;
-    _reconnectTimer?.cancel();
-    _reconnectTimer = Timer(const Duration(seconds: 3), () {
-      if (mounted) _subscribeToRoom();
+
+    debugPrint(
+      'Host trigger soal pertama (menunggu broadcast WS, sama seperti player lain)',
+    );
+    try {
+      final serverTimeMs = await ApiService.nextQuestion(
+        roomCode: _roomCode,
+        questionIndex: 0,
+      );
+      if (!mounted) return;
+
+      // Host TIDAK apply data disini — tunggu event QuestionStarted dari WS
+      // (yang akan diterima balik oleh host juga, sama seperti player lain)
+      _armQuestionFallback(index: 0, serverTimeMs: serverTimeMs);
+    } catch (e) {
+      debugPrint('broadcastFirstQuestion error: $e');
+    }
+  }
+
+  void _armQuestionFallback({required int index, required int serverTimeMs}) {
+    _questionFallbackTimer?.cancel();
+    _questionFallbackTimer = Timer(const Duration(seconds: 5), () {
+      if (!mounted || !_isLoadingQuestion) return;
+      debugPrint(
+        'WS QuestionStarted tidak diterima dalam 5 detik, fallback apply lokal (idx=$index)',
+      );
+
+      _serverTimeDeltaMs = serverTimeMs - DateTime.now().millisecondsSinceEpoch;
+      setState(() {
+        _currentQuestion = index + 1;
+        _selectedAnswer = null;
+        _showAnswerReveal = false;
+        _showScoreboard = false;
+        _isLoadingQuestion = false;
+      });
+      _applyQuestionData(index);
+      _startServerSyncedTimer(serverTimeMs);
     });
   }
 
-  // Ganti seluruh method _handleWsMessage dengan ini:
-  void _handleWsMessage(String raw) {
-    final json = jsonDecode(raw) as Map<String, dynamic>;
-    final event = json['event'] as String?;
+  void _handleWsEvent(WsEvent e) {
+    final event = e.event;
+    final data = e.data;
 
-    if (event == 'pusher:connection_established') {
-      _wsChannel?.sink.add(
-        jsonEncode({
-          'event': 'pusher:subscribe',
-          'data': {'channel': 'room.$_roomCode'},
-        }),
-      );
-      _pingTimer?.cancel();
-      _pingTimer = Timer.periodic(const Duration(seconds: 25), (_) {
-        _wsChannel?.sink.add(jsonEncode({'event': 'pusher:ping', 'data': {}}));
+    if (event == 'QuestionStarted') {
+      _questionFallbackTimer?.cancel();
+      final serverTimeMs = (data['server_time'] as num).toInt();
+      final questionIndex = (data['question_index'] as num).toInt();
+
+      _timerTicker?.cancel();
+      _timerTicker = null;
+      _timeUpCalled = false;
+
+      final localTimeMs = DateTime.now().millisecondsSinceEpoch;
+      _serverTimeDeltaMs = serverTimeMs - localTimeMs;
+
+      if (!mounted) return;
+
+      // Soal sudah pasti ada — tidak perlu cek _questionsLoaded
+      setState(() {
+        _currentQuestion = questionIndex + 1;
+        _selectedAnswer = null;
+        _showAnswerReveal = false;
+        _showScoreboard = false;
+        _isLoadingQuestion = false;
       });
-      return;
-    }
-
-    if (event == 'pusher:pong') return;
-
-    final rawData = json['data'];
-    final data = rawData is String
-        ? jsonDecode(rawData) as Map<String, dynamic>
-        : rawData as Map<String, dynamic>;
-
-    if (event == 'ScoreUpdated') {
+      _applyQuestionData(questionIndex);
+      _startServerSyncedTimer(serverTimeMs);
+    } else if (event == 'ScoreUpdated') {
       final rawScores = (data['scores'] as List<dynamic>?) ?? [];
       if (!mounted) return;
       setState(() {
@@ -238,56 +257,183 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
       if (sender != _myUsername) {
         _chatKey.currentState?.receiveMessage(sender, message);
       }
+    } else if (event == 'PlayerOffline') {
+      final newHostId = data['new_host_id'] as int?;
+      final rawAllPlayers = (data['all_players'] as List<dynamic>?) ?? [];
+
+      if (!mounted) return;
+
+      final becameHost =
+          newHostId != null && newHostId == _myPlayerId && !_isHost;
+
+      setState(() {
+        // Sinkronkan status online/offline player kalau backend
+        // mengirim daftar terbaru — cocokkan berdasarkan username.
+        for (final rp in rawAllPlayers) {
+          final m = rp as Map<String, dynamic>;
+          final uname = (m['username'] as String?) ?? '';
+          final idx = _playerResults.indexWhere((p) => p.username == uname);
+          // (tidak mengubah skor/rank di sini — hanya dipakai untuk
+          // memastikan _isHost sinkron kalau perlu ditampilkan nanti)
+          if (idx == -1) continue;
+        }
+
+        if (becameHost) {
+          _isHost = true;
+        }
+      });
+
+      if (becameHost) {
+        _showSuccess('Host sebelumnya keluar. Kamu sekarang menjadi Host!');
+
+        // Kalau host lama sempat keluar PAS lagi loading soal berikutnya
+        // (belum sempat manggil ApiService.nextQuestion), host baru
+        // harus ambil alih fetch soal itu sekarang juga — jangan nunggu
+        // siklus _nextQuestion() berikutnya.
+        if (_isLoadingQuestion) {
+          _hostAdvanceQuestion(_currentQuestion - 1);
+        }
+      }
     }
   }
 
-  // ─────────────────────────────────────────
-  // LOAD QUESTION
-  // ─────────────────────────────────────────
-  void _loadDummyQuestion() {
+  void _showSuccess(String msg) {
     if (!mounted) return;
-    setState(() {
-      _quizData = const QuizData(
-        question: 'Apa arti kata "Sregep" dalam Bahasa Jawa?',
-        options: ['Malas', 'Rajin', 'Tidur', 'Makan'],
-        correctAnswer: 1,
-        region: 'Javanese (Jawa)',
-      );
-      _isLoadingQuestion = false;
-      _timeLeft = _timePerQuestion;
+    setState(() => _successMessage = msg);
+    _successToastCtrl.forward(from: 0);
+    Future.delayed(const Duration(seconds: 4), () {
+      if (!mounted) return;
+      _successToastCtrl.reverse().then((_) {
+        if (mounted) setState(() => _successMessage = null);
+      });
     });
-    AudioService.instance.resumeGameMusic();
-    _startTimer();
   }
 
-  void _startTimer() {
+  void _applyQuestionData(int index) {
+    if (index >= _aiQuestions.length) return;
+    final q = _aiQuestions[index];
+    setState(() {
+      _quizData = QuizData(
+        question: q['question'] as String,
+        options: List<String>.from(q['options'] as List),
+        correctOption: q['correct_option'] as int,
+        region: q['region'] as String? ?? _category,
+      );
+      _isLoadingQuestion = false;
+      _timeLeft = _kDisplaySeconds;
+    });
+    AudioService.instance.resumeGameMusic();
+  }
+
+  void _startServerSyncedTimer(int serverStartMs) {
     _timeUpCalled = false;
     _timerTicker?.cancel();
 
-    int displayTime = 15;
-    bool _timeSoundPlayed = false;
-    final int tickMs = ((_timePerQuestion / 15) * 1000).round();
+    bool timeSoundPlayed = false;
 
-    setState(() => _timeLeft = displayTime);
-
-    _timerTicker = Timer.periodic(Duration(milliseconds: tickMs), (_) {
+    _timerTicker = Timer.periodic(const Duration(milliseconds: 500), (_) {
       if (!mounted) return;
 
-      displayTime--;
-      setState(() => _timeLeft = displayTime);
+      final nowCorrected =
+          DateTime.now().millisecondsSinceEpoch + _serverTimeDeltaMs;
+      final elapsedMs = nowCorrected - serverStartMs;
 
-      if (displayTime <= 5 && displayTime > 0 && !_timeSoundPlayed) {
-        _timeSoundPlayed = true;
+      // Hitung sisa waktu dalam ms (kontinu, TIDAK di-floor ke detik bulat)
+      // supaya penurunan display halus, tidak loncat-loncat.
+      final totalMs = _timePerQuestion * 1000;
+      final realRemainingMs = (totalMs - elapsedMs).clamp(0, totalMs);
+
+      // Skala ke tampilan 15 detik — dihitung dari ms kontinu, baru di-ceil sekali
+      final scaledRemaining = _timePerQuestion == 0
+          ? 0
+          : ((realRemainingMs / totalMs) * _kDisplaySeconds).ceil().clamp(
+              0,
+              _kDisplaySeconds,
+            );
+
+      setState(() => _timeLeft = scaledRemaining);
+
+      if (scaledRemaining <= 5 && scaledRemaining > 0 && !timeSoundPlayed) {
+        timeSoundPlayed = true;
         AudioService.instance.timeSound();
       }
 
-      if (displayTime <= 0 && !_timeUpCalled) {
+      if (realRemainingMs <= 0 && !_timeUpCalled) {
         _timeUpCalled = true;
         _timerTicker?.cancel();
         setState(() => _timeLeft = 0);
         _handleTimeUp();
       }
     });
+  }
+
+  Future<void> _onBackPressed() async {
+    if (_isShowingLeaveDialog) return;
+    _isShowingLeaveDialog = true;
+
+    final shouldLeave = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: _kIndigo900,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text(
+          'Keluar dari Permainan?',
+          style: TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
+        ),
+        content: const Text(
+          'Kalau kamu keluar sekarang, kamu akan meninggalkan permainan ini dan tidak bisa kembali ke ronde ini.',
+          style: TextStyle(color: Colors.white70),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Batal', style: TextStyle(color: Colors.white70)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text(
+              'Ya, Keluar',
+              style: TextStyle(color: _kRed, fontWeight: FontWeight.w700),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    _isShowingLeaveDialog = false;
+
+    if (shouldLeave == true) {
+      await _leaveGame();
+    }
+  }
+
+  Future<void> _leaveGame() async {
+    if (_isLeaving) return;
+    _isLeaving = true;
+
+    _timerTicker?.cancel();
+    _questionFallbackTimer?.cancel();
+
+    WebSocketService.instance.unsubscribeCurrentRoom();
+    WebSocketService.instance.disconnect();
+
+    if (_roomCode.isNotEmpty && _myPlayerId != 0) {
+      ApiService.setPlayerOffline(
+        roomCode: _roomCode,
+        playerId: _myPlayerId,
+      ).catchError((e) => debugPrint('setPlayerOffline (leave) error: $e'));
+    }
+
+    // Hentikan musik game SEKARANG (cepat, cuma pause — bukan setup ulang track)
+    AudioService.instance.pauseGameMusic();
+
+    if (mounted) {
+      Navigator.of(
+        context,
+        rootNavigator: true,
+      ).pushNamedAndRemoveUntil('/', (route) => false);
+    }
   }
 
   void _handleTimeUp() {
@@ -311,7 +457,7 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
 
     if (!mounted) return;
     _selectedAnswer ??= -1;
-    final isCorrect = _selectedAnswer == _quizData.correctAnswer;
+    final isCorrect = _selectedAnswer == _quizData.correctOption;
     if (!isCorrect) _pointsEarned = 0;
 
     setState(() => _showAnswerReveal = true);
@@ -324,7 +470,7 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
     }
 
     Future.delayed(const Duration(milliseconds: 1500), () {
-      if (!mounted) return;
+      if (!mounted || _isLeaving) return;
 
       setState(() {
         _showAnswerReveal = false;
@@ -377,7 +523,7 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
       _scorePopCtrl.forward(from: 0);
 
       Future.delayed(const Duration(milliseconds: 2500), () async {
-        if (!mounted) return;
+        if (!mounted || _isLeaving) return;
         setState(() => _showPointsPopup = false);
         _confettiParticles.clear();
         _rainParticles.clear();
@@ -512,14 +658,40 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
     if (!mounted) return;
     _timerTicker?.cancel();
     _rankChangeMap = {};
+
+    AudioService.instance.pauseGameMusic();
+
     setState(() {
       _currentQuestion++;
       _selectedAnswer = null;
-      _timeLeft = _timePerQuestion;
+      _timeLeft = _kDisplaySeconds;
       _isLoadingQuestion = true;
       _showAnswerReveal = false;
     });
-    Future.delayed(const Duration(milliseconds: 800), _loadDummyQuestion);
+
+    if (_isHost) {
+      _hostAdvanceQuestion(_currentQuestion - 1);
+    }
+  }
+
+  void _hostAdvanceQuestion(int index) {
+    Future.delayed(const Duration(milliseconds: 800), () async {
+      if (!mounted) return;
+
+      try {
+        final serverTimeMs = await ApiService.nextQuestion(
+          roomCode: _roomCode,
+          questionIndex: index,
+        );
+        if (!mounted) return;
+
+        _armQuestionFallback(index: index, serverTimeMs: serverTimeMs);
+      } catch (e) {
+        debugPrint('nextQuestion error: $e');
+        _applyQuestionData(index);
+        _startServerSyncedTimer(DateTime.now().millisecondsSinceEpoch);
+      }
+    });
   }
 
   void _selectAnswer(int index) {
@@ -528,7 +700,7 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
     HapticFeedback.selectionClick();
     setState(() => _selectedAnswer = index);
 
-    final isCorrect = index == _quizData.correctAnswer;
+    final isCorrect = index == _quizData.correctOption;
     _pointsEarned = isCorrect ? (_timeLeft + 1).clamp(1, 16) : 0;
   }
 
@@ -540,6 +712,7 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
   late AnimationController _shakeCtrl;
   late AnimationController _bounceCtrl;
   late AnimationController _scorePopCtrl;
+  late AnimationController _successToastCtrl;
 
   late Animation<double> _fadeIn;
   late Animation<double> _timerPulse;
@@ -548,6 +721,8 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
   late Animation<double> _shakeAnim;
   late Animation<double> _bounceAnim;
   late Animation<double> _scorePop;
+  late Animation<Offset> _successToastSlide; // ← tambah
+  late Animation<double> _successToastFade;
 
   List<_Particle> _confettiParticles = [];
   List<_Particle> _rainParticles = [];
@@ -607,6 +782,19 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
       end: 1.0,
     ).animate(CurvedAnimation(parent: _scorePopCtrl, curve: Curves.elasticOut));
     _scorePopCtrl.forward();
+
+    _successToastCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 500),
+    );
+    _successToastSlide =
+        Tween<Offset>(begin: const Offset(1.5, 0), end: Offset.zero).animate(
+          CurvedAnimation(parent: _successToastCtrl, curve: Curves.easeOut),
+        );
+    _successToastFade = CurvedAnimation(
+      parent: _successToastCtrl,
+      curve: Curves.easeOut,
+    );
   }
 
   void _generateConfetti() {
@@ -647,7 +835,7 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
 
   Color _buttonBg(int index) {
     if (_timeLeft == 0 || _showAnswerReveal) {
-      if (index == _quizData.correctAnswer) return _kGreen;
+      if (index == _quizData.correctOption) return _kGreen;
       if (_selectedAnswer == index) return _kRed.withOpacity(0.85);
       return Colors.white;
     }
@@ -658,7 +846,7 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
   // ── Ganti _buttonText ──
   Color _buttonText(int index) {
     if (_timeLeft == 0 || _showAnswerReveal) {
-      if (index == _quizData.correctAnswer) return Colors.white;
+      if (index == _quizData.correctOption) return Colors.white;
       if (_selectedAnswer == index) return Colors.white;
       return Colors.grey.shade300;
     }
@@ -669,9 +857,8 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
   @override
   void dispose() {
     _timerTicker?.cancel();
-    _pingTimer?.cancel();
-    _reconnectTimer?.cancel();
-    _wsChannel?.sink.close();
+    _questionFallbackTimer?.cancel();
+    _wsSub?.cancel();
     _fadeInCtrl.dispose();
     _timerPulseCtrl.dispose();
     _scoreBoardCtrl.dispose();
@@ -679,33 +866,42 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
     _shakeCtrl.dispose();
     _bounceCtrl.dispose();
     _scorePopCtrl.dispose();
+    _successToastCtrl.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: SystemUiOverlayStyle.light,
-      child: Scaffold(
-        backgroundColor: _kGray100,
-        body: Stack(
-          children: [
-            _buildBackground(),
-            FadeTransition(opacity: _fadeIn, child: _buildMainGame(context)),
-            ChatWidget(
-              key: _chatKey,
-              username: _myUsername,
-              playerNames: _playerResults.map((p) => p.username).toList(),
-              roomCode: _roomCode,
-              currentUsername: _myUsername,
-              fabBottomOffset: 30,
-            ),
-            if (_isLoadingQuestion) _buildLoadingOverlay(),
-            if (_showPointsPopup) _buildPointsPopup(),
-            if (_confettiParticles.isNotEmpty) _buildConfetti(),
-            if (_rainParticles.isNotEmpty) _buildRain(),
-            if (_showScoreboard) _buildScoreboard(),
-          ],
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) return;
+        _onBackPressed();
+      },
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: SystemUiOverlayStyle.light,
+        child: Scaffold(
+          backgroundColor: _kGray100,
+          body: Stack(
+            children: [
+              _buildBackground(),
+              FadeTransition(opacity: _fadeIn, child: _buildMainGame(context)),
+              ChatWidget(
+                key: _chatKey,
+                username: _myUsername,
+                playerNames: _playerResults.map((p) => p.username).toList(),
+                roomCode: _roomCode,
+                currentUsername: _myUsername,
+                fabBottomOffset: 30,
+              ),
+              if (_isLoadingQuestion) _buildLoadingOverlay(),
+              if (_showPointsPopup) _buildPointsPopup(),
+              if (_confettiParticles.isNotEmpty) _buildConfetti(),
+              if (_rainParticles.isNotEmpty) _buildRain(),
+              if (_showScoreboard) _buildScoreboard(),
+              if (_successMessage != null) _buildSuccessToast(),
+            ],
+          ),
         ),
       ),
     );
@@ -735,7 +931,7 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
             child: Column(
               children: [
                 _buildQuestionCard(),
-                const SizedBox(height: 140),
+                const SizedBox(height: 120),
                 _buildAnswerButtons(),
               ],
             ),
@@ -751,8 +947,8 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
       children: [
         Container(
           width: double.infinity,
-          constraints: const BoxConstraints(minHeight: 200),
-          padding: const EdgeInsets.all(18),
+          constraints: const BoxConstraints(minHeight: 220),
+          padding: const EdgeInsets.fromLTRB(18, 18, 18, 100),
           decoration: BoxDecoration(
             color: _kIndigo900,
             borderRadius: BorderRadius.circular(24),
@@ -798,7 +994,7 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
         Positioned(
           left: 12,
           right: 12,
-          bottom: -100,
+          top: 120,
           child: _buildWhiteQuestionBox(),
         ),
       ],
@@ -915,7 +1111,7 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
   Widget _buildAnswerButton(int index) {
     final timeUp = _timeLeft == 0;
     final isReveal = _showAnswerReveal;
-    final isCorrect = index == _quizData.correctAnswer;
+    final isCorrect = index == _quizData.correctOption;
     final isSelected = _selectedAnswer == index;
     final isWrong = isSelected && !isCorrect && (timeUp || isReveal);
     final isRevealing = timeUp || isReveal;
@@ -1275,6 +1471,63 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
                     ),
                     const SizedBox(height: 8),
                   ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSuccessToast() {
+    return Positioned(
+      top: MediaQuery.of(context).padding.top + 20,
+      right: 20,
+      child: SlideTransition(
+        position: _successToastSlide,
+        child: FadeTransition(
+          opacity: _successToastFade,
+          child: Container(
+            constraints: const BoxConstraints(maxWidth: 280),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            decoration: BoxDecoration(
+              color: const Color(0xFF22C55E),
+              borderRadius: BorderRadius.circular(10),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withOpacity(0.25),
+                  blurRadius: 12,
+                  offset: const Offset(0, 4),
+                ),
+              ],
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(
+                  Icons.check_circle_rounded,
+                  color: Colors.white,
+                  size: 16,
+                ),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    _successMessage ?? '',
+                    style: const TextStyle(color: Colors.white, fontSize: 13),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                GestureDetector(
+                  onTap: () => setState(() => _successMessage = null),
+                  child: const Text(
+                    '×',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 18,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
                 ),
               ],
             ),

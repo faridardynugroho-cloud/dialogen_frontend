@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import '../services/api_service.dart';
+import '../widgets/banner_ad_widget.dart';
+import '../services/ad_service.dart';
 
 class JoinRoomScreen extends StatefulWidget {
   const JoinRoomScreen({super.key});
@@ -379,6 +381,15 @@ class _JoinRoomScreenState extends State<JoinRoomScreen>
             if (_isLoading)
               _LoadingOverlay(status: _status ?? 'Bergabung ke room...'),
             if (_error != null) _buildToast(context),
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: BannerAdWidget(
+                adUnitId: AdService.instance.bannerJoinRoomAdUnitId,
+                showImmediately: true,
+              ),
+            ),
           ],
         ),
       ),
@@ -651,7 +662,10 @@ class _JoinRoomScreenState extends State<JoinRoomScreen>
         SizedBox(
           width: double.infinity,
           child: ElevatedButton(
-            onPressed: (_usernameHasText && !_isLoading && _usernameAvailable == true) ? _goLobby : null,
+            onPressed:
+                (_usernameHasText && !_isLoading && _usernameAvailable == true)
+                ? _goLobby
+                : null,
             style: ElevatedButton.styleFrom(
               backgroundColor: const Color(0xFFFF0000),
               disabledBackgroundColor: Colors.grey[400],

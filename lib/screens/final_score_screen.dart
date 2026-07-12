@@ -2,13 +2,14 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:web_socket_channel/web_socket_channel.dart';
 import 'dart:math';
 import 'quiz_models.dart';
 import '../services/api_service.dart';
 import '../widgets/chat_widget.dart';
 import '../services/chat_service.dart';
 import '../services/audio_service.dart';
+import '../widgets/interstitial_ad_widget.dart';
+import '../services/websocket_service.dart';
 
 Color _hexToColor(String hex) {
   final h = hex.replaceAll('#', '');
@@ -31,16 +32,19 @@ class FinalScoreScreen extends StatefulWidget {
 
 class _FinalScoreScreenState extends State<FinalScoreScreen>
     with TickerProviderStateMixin {
-  bool get _isHost => widget.resultData.isHost;
+  late bool _isHost;
 
   late List<PlayerFinalScore> _sorted;
 
   bool _showCelebration = true;
   bool _showMain = false;
   bool _isLeaving = false;
+  bool _isShowingLeaveDialog = false;
   String? _leaveError;
-  WebSocketChannel? _wsChannel;
-  Timer? _pingTimer;
+  int _adCountdown = 0;
+  bool _showCountdown = false;
+  String? _successMessage;
+  StreamSubscription<WsEvent>? _wsSub;
 
   late List<_ConfettiParticle> _particles;
   late List<_SparkleParticle> _sparkles;
@@ -58,7 +62,10 @@ class _FinalScoreScreenState extends State<FinalScoreScreen>
   late AnimationController _pulseRingCtrl;
   late AnimationController _glowCtrl;
   late AnimationController _scoreCtrl;
+  late AnimationController _successToastCtrl;
 
+  late Animation<Offset> _successToastSlide;
+  late Animation<double> _successToastFade;
   late Animation<double> _celebFade;
   late Animation<double> _emojiSpin;
   late Animation<double> _mainFade;
@@ -82,6 +89,8 @@ class _FinalScoreScreenState extends State<FinalScoreScreen>
   void initState() {
     super.initState();
 
+    _isHost = widget.resultData.isHost;
+
     // ✅ Data nyata dari GameScreen
     _sorted = widget.resultData.sorted.map((p) => p.toFinalScore()).toList();
 
@@ -89,111 +98,146 @@ class _FinalScoreScreenState extends State<FinalScoreScreen>
     _initAnimations();
     _startSequence();
     _subscribeToChat();
+    InterstitialAdWidget.instance.init();
   }
 
   Future<void> _playAgain() async {
-    AudioService.instance.playLobbyMusic();
-    try {
-      await ApiService.resetRoom(roomCode: widget.resultData.roomCode);
-    } catch (e) {
-      debugPrint('resetRoom error: $e');
-    }
-
-    if (!mounted) return;
-    Navigator.pushReplacementNamed(
-      context,
-      '/lobby',
-      arguments: {
-        'room_code': widget.resultData.roomCode,
-        'username': widget.resultData.myUsername,
-        'is_host': widget.resultData.isHost,
-        'player_id': widget.resultData.myPlayerId,
+    InterstitialAdWidget.instance.showAd(
+      onAfterAd: () async {
+        AudioService.instance.playLobbyMusic();
+        try {
+          await ApiService.resetRoom(roomCode: widget.resultData.roomCode);
+        } catch (e) {
+          debugPrint('resetRoom error: $e');
+        }
+        if (!mounted) return;
+        Navigator.pushReplacementNamed(
+          context,
+          '/lobby',
+          arguments: {
+            'room_code': widget.resultData.roomCode,
+            'username': widget.resultData.myUsername,
+            'is_host': _isHost, // ← ganti dari widget.resultData.isHost
+            'player_id': widget.resultData.myPlayerId,
+          },
+        );
+      },
+      onCountdownTick: (seconds) {
+        if (mounted)
+          setState(() {
+            _adCountdown = seconds;
+            _showCountdown = seconds > 0;
+          });
       },
     );
   }
 
   Future<void> _leaveRoom() async {
-    setState(() => _isLeaving = true);
-    try {
-      await ApiService.leaveRoom(
-        roomCode: widget.resultData.roomCode,
-        playerId: widget.resultData.myPlayerId,
-      );
-      if (!mounted) return;
-      Navigator.pushReplacementNamed(context, '/');
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _isLeaving = false;
-        _leaveError = e.toString().replaceAll('Exception: ', '');
-      });
-      // Auto-clear error setelah 4 detik
-      Future.delayed(const Duration(seconds: 4), () {
-        if (mounted) setState(() => _leaveError = null);
-      });
+    InterstitialAdWidget.instance.showAd(
+      onAfterAd: () async {
+        setState(() => _isLeaving = true);
+        try {
+          await ApiService.leaveRoom(
+            roomCode: widget.resultData.roomCode,
+            playerId: widget.resultData.myPlayerId,
+          );
+          WebSocketService.instance.unsubscribeCurrentRoom();
+          WebSocketService.instance.disconnect();
+          if (!mounted) return;
+          Navigator.pushReplacementNamed(context, '/');
+        } catch (e) {
+          if (!mounted) return;
+          setState(() {
+            _isLeaving = false;
+            _leaveError = e.toString().replaceAll('Exception: ', '');
+          });
+          Future.delayed(const Duration(seconds: 4), () {
+            if (mounted) setState(() => _leaveError = null);
+          });
+        }
+      },
+      onCountdownTick: (seconds) {
+        if (mounted)
+          setState(() {
+            _adCountdown = seconds;
+            _showCountdown = seconds > 0;
+          });
+      },
+    );
+  }
+
+  Future<void> _onBackPressed() async {
+    if (_isShowingLeaveDialog || _isLeaving) return;
+    _isShowingLeaveDialog = true;
+
+    final shouldLeave = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text(
+          'Keluar dari Room?',
+          style: TextStyle(fontWeight: FontWeight.w700),
+        ),
+        content: const Text(
+          'Kamu akan meninggalkan room ini dan kembali ke halaman utama.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Batal'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text(
+              'Ya, Keluar',
+              style: TextStyle(color: _kRed, fontWeight: FontWeight.w700),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    _isShowingLeaveDialog = false;
+
+    if (shouldLeave == true) {
+      await _leaveRoom();
     }
   }
 
   void _subscribeToChat() {
-    final wsUrl = Uri(
-      scheme: 'wss',
-      host: 'sadly-unblended-stooge.ngrok-free.dev',
-      path: '/app/5u3vaknnu3frlupnrnay',
-      queryParameters: {
-        'protocol': '7',
-        'client': 'flutter',
-        'version': '1.0',
-        'flash': 'false',
-      },
-    );
+    _wsSub = WebSocketService.instance.events.listen((e) {
+      if (!mounted) return;
 
-    _wsChannel = WebSocketChannel.connect(wsUrl);
-    _wsChannel!.stream.listen(
-      (msg) {
-        if (!mounted) return;
-        final json = jsonDecode(msg as String) as Map<String, dynamic>;
-        final event = json['event'] as String?;
-
-        if (event == 'pusher:connection_established') {
-          _wsChannel!.sink.add(
-            jsonEncode({
-              'event': 'pusher:subscribe',
-              'data': {'channel': 'room.${widget.resultData.roomCode}'},
-            }),
+      if (e.event == 'ChatMessageSent') {
+        final sender = (e.data['username'] as String?) ?? '';
+        final message = (e.data['message'] as String?) ?? '';
+        if (sender != widget.resultData.myUsername) {
+          ChatService.instance.addIncomingMessage(
+            ChatMessage(
+              sender: sender,
+              text: message,
+              isMe: false,
+              time: DateTime.now(),
+            ),
           );
-          // Ping tiap 30 detik
-          _pingTimer?.cancel();
-          _pingTimer = Timer.periodic(const Duration(seconds: 25), (_) {
-            _wsChannel?.sink.add(
-              jsonEncode({'event': 'pusher:ping', 'data': {}}),
-            );
-          });
-        } else if (event == 'ChatMessageSent') {
-          final rawData = json['data'];
-          final data = rawData is String
-              ? jsonDecode(rawData) as Map<String, dynamic>
-              : rawData as Map<String, dynamic>;
-          final sender = (data['username'] as String?) ?? '';
-          final message = (data['message'] as String?) ?? '';
-          if (sender != widget.resultData.myUsername) {
-            ChatService.instance.addIncomingMessage(
-              ChatMessage(
-                sender: sender,
-                text: message,
-                isMe: false,
-                time: DateTime.now(),
-              ),
-            );
-          }
         }
-      },
-      onError: (_) {
-        _pingTimer?.cancel();
-        Future.delayed(const Duration(seconds: 3), () {
-          if (mounted) _subscribeToChat();
-        });
-      },
-    );
+      } else if (e.event == 'PlayerLeft' || e.event == 'PlayerOffline') {
+        // Host bisa keluar dari FinalScoreScreen lewat tombol/back HP —
+        // backend sudah reassign host baru, kita cuma perlu update _isHost
+        // lokal biar 'Main Lagi' membawa status host yang benar ke lobby.
+        final newHostId = e.data['new_host_id'] as int?;
+
+        if (newHostId != null &&
+            newHostId == widget.resultData.myPlayerId &&
+            !_isHost) {
+          setState(() => _isHost = true);
+          _showSuccess('Host sebelumnya keluar. Kamu sekarang menjadi Host!');
+        }
+      }
+    });
+
+    WebSocketService.instance.connect(widget.resultData.roomCode);
   }
 
   void _generateParticles() {
@@ -342,6 +386,31 @@ class _FinalScoreScreenState extends State<FinalScoreScreen>
       begin: 0,
       end: _sorted.length > 2 ? _sorted[2].score : 0,
     ).animate(CurvedAnimation(parent: _scoreCtrl, curve: Curves.easeOut));
+
+    _successToastCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 500),
+    );
+    _successToastSlide =
+        Tween<Offset>(begin: const Offset(1.5, 0), end: Offset.zero).animate(
+          CurvedAnimation(parent: _successToastCtrl, curve: Curves.easeOut),
+        );
+    _successToastFade = CurvedAnimation(
+      parent: _successToastCtrl,
+      curve: Curves.easeOut,
+    );
+  }
+
+  void _showSuccess(String msg) {
+    if (!mounted) return;
+    setState(() => _successMessage = msg);
+    _successToastCtrl.forward(from: 0);
+    Future.delayed(const Duration(seconds: 4), () {
+      if (!mounted) return;
+      _successToastCtrl.reverse().then((_) {
+        if (mounted) setState(() => _successMessage = null);
+      });
+    });
   }
 
   void _startSequence() async {
@@ -382,8 +451,8 @@ class _FinalScoreScreenState extends State<FinalScoreScreen>
 
   @override
   void dispose() {
-    _pingTimer?.cancel();
-    _wsChannel?.sink.close();
+    InterstitialAdWidget.instance.dispose();
+    _wsSub?.cancel();
     _celebFadeCtrl.dispose();
     _emojiSpinCtrl.dispose();
     _celebTextCtrl.dispose();
@@ -397,85 +466,150 @@ class _FinalScoreScreenState extends State<FinalScoreScreen>
     _pulseRingCtrl.dispose();
     _glowCtrl.dispose();
     _scoreCtrl.dispose();
+    _successToastCtrl.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: SystemUiOverlayStyle.light,
-      child: Scaffold(
-        backgroundColor: _kGray,
-        body: Stack(
-          children: [
-            _buildBackground(),
-            if (_showMain)
-              FadeTransition(
-                opacity: _mainFade,
-                child: _buildMainContent(context),
-              ),
-            if (!_showCelebration)
-              ChatWidget(
-                key: _chatKey,
-                username: widget.resultData.myUsername,
-                playerNames: widget.resultData.players
-                    .map((p) => p.username)
-                    .toList(),
-                roomCode: widget.resultData.roomCode,
-                currentUsername: widget.resultData.myUsername,
-                accentColor: const Color(0xFF201658),
-              ),
-            if (_showCelebration)
-              FadeTransition(opacity: _celebFade, child: _buildCelebration()),
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) return;
+        _onBackPressed();
+      },
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: SystemUiOverlayStyle.light,
+        child: Scaffold(
+          backgroundColor: _kGray,
+          body: Stack(
+            children: [
+              _buildBackground(),
+              if (_showMain)
+                FadeTransition(
+                  opacity: _mainFade,
+                  child: _buildMainContent(context),
+                ),
+              if (!_showCelebration)
+                ChatWidget(
+                  key: _chatKey,
+                  username: widget.resultData.myUsername,
+                  playerNames: widget.resultData.players
+                      .map((p) => p.username)
+                      .toList(),
+                  roomCode: widget.resultData.roomCode,
+                  currentUsername: widget.resultData.myUsername,
+                  accentColor: const Color(0xFF201658),
+                ),
+              if (_showCelebration)
+                FadeTransition(opacity: _celebFade, child: _buildCelebration()),
 
-            if (_isLeaving)
-              Container(
-                color: Colors.black.withOpacity(0.5),
-                child: const Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      CircularProgressIndicator(color: Colors.white),
-                      SizedBox(height: 16),
-                      Text(
-                        'Keluar dari room...',
-                        style: TextStyle(color: Colors.white, fontSize: 16),
-                      ),
-                    ],
+              if (_isLeaving)
+                Container(
+                  color: Colors.black.withOpacity(0.5),
+                  child: const Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        CircularProgressIndicator(color: Colors.white),
+                        SizedBox(height: 16),
+                        Text(
+                          'Keluar dari room...',
+                          style: TextStyle(color: Colors.white, fontSize: 16),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
-              ),
 
-            // ── Error toast ──
-            if (_leaveError != null)
-              Positioned(
-                top: MediaQuery.of(context).padding.top + 20,
-                left: 20,
-                right: 20,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 12,
+              if (_leaveError != null)
+                Positioned(
+                  top: MediaQuery.of(context).padding.top + 20,
+                  left: 20,
+                  right: 20,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 12,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFEF4444),
+                      borderRadius: BorderRadius.circular(12),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withOpacity(0.2),
+                          blurRadius: 8,
+                          offset: const Offset(0, 4),
+                        ),
+                      ],
+                    ),
+                    child: Text(
+                      _leaveError!,
+                      style: const TextStyle(color: Colors.white, fontSize: 13),
+                      textAlign: TextAlign.center,
+                    ),
                   ),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFEF4444),
-                    borderRadius: BorderRadius.circular(12),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withOpacity(0.2),
-                        blurRadius: 8,
-                        offset: const Offset(0, 4),
-                      ),
-                    ],
-                  ),
+                ),
+              if (_successMessage != null) _buildSuccessToast(),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSuccessToast() {
+    return Positioned(
+      top: MediaQuery.of(context).padding.top + 20,
+      right: 20,
+      child: SlideTransition(
+        position: _successToastSlide,
+        child: FadeTransition(
+          opacity: _successToastFade,
+          child: Container(
+            constraints: const BoxConstraints(maxWidth: 280),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            decoration: BoxDecoration(
+              color: const Color(0xFF22C55E),
+              borderRadius: BorderRadius.circular(10),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withOpacity(0.25),
+                  blurRadius: 12,
+                  offset: const Offset(0, 4),
+                ),
+              ],
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(
+                  Icons.check_circle_rounded,
+                  color: Colors.white,
+                  size: 16,
+                ),
+                const SizedBox(width: 8),
+                Flexible(
                   child: Text(
-                    _leaveError!,
+                    _successMessage ?? '',
                     style: const TextStyle(color: Colors.white, fontSize: 13),
-                    textAlign: TextAlign.center,
                   ),
                 ),
-              ),
-          ],
+                const SizedBox(width: 8),
+                GestureDetector(
+                  onTap: () => setState(() => _successMessage = null),
+                  child: const Text(
+                    '×',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 18,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );

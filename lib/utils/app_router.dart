@@ -5,12 +5,16 @@ import '../screens/create_room_screen.dart';
 import '../screens/lobby_screen.dart';
 import '../screens/game_page_screen.dart';
 import '../screens/final_score_screen.dart';
+import '../screens/settings_screen.dart';
 
 class AppRouter {
   static Route<dynamic> generateRoute(RouteSettings settings) {
     switch (settings.name) {
       case '/':
         return MaterialPageRoute(builder: (_) => const HomeScreen());
+        
+      case '/settings':
+        return MaterialPageRoute(builder: (_) => const SettingsScreen());
 
       case '/create-room':
         return MaterialPageRoute(builder: (_) => const CreateRoomScreen());

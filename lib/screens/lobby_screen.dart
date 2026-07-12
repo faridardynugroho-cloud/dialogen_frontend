@@ -1,14 +1,13 @@
-import 'dart:convert';
 import 'package:dialogen_frontend/services/audio_service.dart';
 import 'package:dialogen_frontend/services/uuid_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
-import 'package:web_socket_channel/web_socket_channel.dart';
 import '../services/api_service.dart';
 import '../widgets/chat_widget.dart';
 import 'dart:async';
 import '../services/chat_service.dart';
+import '../services/websocket_service.dart';
 
 Color hexToColor(String hex) {
   final h = hex.replaceAll('#', '');
@@ -61,30 +60,40 @@ class _LobbyScreenState extends State<LobbyScreen>
     with TickerProviderStateMixin {
   // ── State ──
   bool _isLoading = false; // loading aksi (start/leave)
-  bool _isLoadingRoom = true; // loading pertama kali ambil data room
+  bool _isLoadingRoom = true;
   String? _status;
   String? _error;
   String? _success;
 
   // Data dari arguments (dikirim dari CreateRoomScreen)
   bool _isHost = false;
+  bool _questionsReady = false;
   String _roomCode = '';
   String _username = '';
   int _playerId = 0;
 
-  Timer? _reconnectTimer;
-  Timer? _pingTimer;
-  bool _isConnecting = false;
+  bool _isShowingLeaveDialog = false;
+  StreamSubscription<WsEvent>? _wsSub;
 
   int _maxPlayers = 4;
   final GameSettings _gameSettings = GameSettings();
-  WebSocketChannel? _wsChannel;
 
+  List<Map<String, dynamic>> _lobbyQuestions = []; // ← baru
   List<PlayerModel> _players = [];
-  Map<String, dynamic> _decodeData(dynamic raw) {
-    return raw is String
-        ? jsonDecode(raw) as Map<String, dynamic>
-        : raw as Map<String, dynamic>;
+
+  static const _validLanguages = [
+    'Bahasa Jawa',
+    'Bahasa Sunda',
+    'Bahasa Minangkabau',
+    'Bahasa Bali',
+    'Bahasa Bugis',
+  ];
+
+  String _resolveValidMode(String? category) {
+    if (category != null && _validLanguages.contains(category)) {
+      return category;
+    }
+    return _validLanguages.first; // fallback aman ke 'Bahasa Jawa'
   }
 
   String getTimeLabel(String value) {
@@ -198,9 +207,7 @@ class _LobbyScreenState extends State<LobbyScreen>
     _errorToastCtrl.dispose();
     _successToastCtrl.dispose();
     _spinCtrl.dispose();
-    _pingTimer?.cancel(); // ← tambah
-    _reconnectTimer?.cancel();
-    _wsChannel?.sink.close();
+    _wsSub?.cancel();
     super.dispose();
   }
 
@@ -212,6 +219,7 @@ class _LobbyScreenState extends State<LobbyScreen>
       // Ambil data room pertama kali
       // =============================
       var data = await ApiService.getRoom(_roomCode);
+      debugPrint("questions_ready dari API = ${data['questions_ready']}");
 
       final rawPlayers = (data['players'] as List<dynamic>?) ?? [];
       final uuid = await UuidService.getOrCreate();
@@ -220,14 +228,21 @@ class _LobbyScreenState extends State<LobbyScreen>
 
       setState(() {
         _maxPlayers = (data['max_players'] as int?) ?? 4;
-        _gameSettings.mode = (data['category'] as String?) ?? 'Bahasa Jawa';
+        _gameSettings.mode = _resolveValidMode(data['category'] as String?);
         _gameSettings.timeLimit = (data['time_limit'] as String?) ?? '2';
-
+        _questionsReady = _parseBool(data['questions_ready']);
+        final rawQuestions = data['questions'] as List<dynamic>?;
+        if (rawQuestions != null && rawQuestions.isNotEmpty) {
+          _lobbyQuestions = rawQuestions
+              .map((q) => Map<String, dynamic>.from(q as Map))
+              .toList();
+        }
         _players = rawPlayers
             .map((p) => PlayerModel.fromJson(p as Map<String, dynamic>))
             .toList();
       });
-      await _subscribeToRoom();
+      _wsSub ??= WebSocketService.instance.events.listen(_handleWsEvent);
+      await WebSocketService.instance.connect(_roomCode);
       await ApiService.rejoinRoom(
         roomCode: _roomCode,
         username: _username,
@@ -241,10 +256,16 @@ class _LobbyScreenState extends State<LobbyScreen>
 
       setState(() {
         _maxPlayers = (data['max_players'] as int?) ?? _maxPlayers;
-        _gameSettings.mode =
-            (data['category'] as String?) ?? _gameSettings.mode;
+        _gameSettings.mode = _resolveValidMode(data['category'] as String?);
         _gameSettings.timeLimit =
             (data['time_limit'] as String?) ?? _gameSettings.timeLimit;
+        _questionsReady = _parseBool(data['questions_ready']);
+        final rawQ = data['questions'] as List<dynamic>?;
+        if (rawQ != null && rawQ.isNotEmpty) {
+          _lobbyQuestions = rawQ
+              .map((q) => Map<String, dynamic>.from(q as Map))
+              .toList();
+        }
 
         _players = latestPlayers
             .map((p) => PlayerModel.fromJson(p as Map<String, dynamic>))
@@ -265,99 +286,20 @@ class _LobbyScreenState extends State<LobbyScreen>
     }
   }
 
-  Future<void> _subscribeToRoom() async {
-    if (_isConnecting) return;
-    _isConnecting = true;
-
-    try {
-      final wsUrl = Uri(
-        scheme: 'wss',
-        host: 'sadly-unblended-stooge.ngrok-free.dev',
-        path: '/app/5u3vaknnu3frlupnrnay',
-        queryParameters: {
-          'protocol': '7',
-          'client': 'flutter',
-          'version': '1.0',
-          'flash': 'false',
-        },
-      );
-
-      _wsChannel?.sink.close();
-      _wsChannel = WebSocketChannel.connect(wsUrl);
-
-      _wsChannel!.stream.listen(
-        (message) {
-          _handleWsMessage(message as String);
-        },
-        onError: (error) {
-          debugPrint('WS error: $error');
-          _scheduleReconnect();
-        },
-        onDone: () {
-          debugPrint('WS closed — scheduling reconnect');
-          _scheduleReconnect();
-        },
-      );
-
-      await Future.delayed(const Duration(milliseconds: 800));
-
-      _wsChannel!.sink.add(
-        jsonEncode({
-          'event': 'pusher:subscribe',
-          'data': {'channel': 'room.$_roomCode'},
-        }),
-      );
-
-      // Ping tiap 30 detik supaya koneksi tidak di-prune Reverb
-      _pingTimer?.cancel();
-      _pingTimer = Timer.periodic(const Duration(seconds: 30), (_) {
-        _sendPing();
-      });
-
-      debugPrint('Subscribed to room.$_roomCode ✓');
-    } catch (e) {
-      debugPrint('WS connect error: $e');
-      _scheduleReconnect();
-    } finally {
-      _isConnecting = false;
-    }
+  bool _parseBool(dynamic val) {
+    if (val is bool) return val;
+    if (val is int) return val == 1;
+    return false;
   }
 
-  void _sendPing() {
-    try {
-      _wsChannel?.sink.add(jsonEncode({'event': 'pusher:ping', 'data': {}}));
-      debugPrint('Ping sent');
-    } catch (_) {}
-  }
-
-  void _scheduleReconnect() {
-    if (!mounted) return;
-    _reconnectTimer?.cancel();
-    _reconnectTimer = Timer(const Duration(seconds: 3), () {
-      if (mounted) {
-        debugPrint('Reconnecting...');
-        _subscribeToRoom();
-      }
-    });
-  }
-
-  void _handleWsMessage(String raw) {
-    final json = jsonDecode(raw) as Map<String, dynamic>;
-    final event = json['event'] as String?;
+  void _handleWsEvent(WsEvent e) {
+    final event = e.event;
+    final data = e.data;
 
     debugPrint('Event: $event');
 
     switch (event) {
-      case 'pusher:connection_established':
-        debugPrint('WS connected ✓');
-        break;
-
-      case 'pusher_internal:subscription_succeeded':
-        debugPrint('Subscribed ke room.$_roomCode ✓');
-        break;
-
       case 'PlayerJoined':
-        final data = _decodeData(json['data']);
         final rawPlayers = data['all_players'] as List<dynamic>? ?? [];
 
         setState(() {
@@ -365,37 +307,31 @@ class _LobbyScreenState extends State<LobbyScreen>
               .map((p) => PlayerModel.fromJson(Map<String, dynamic>.from(p)))
               .toList();
         });
-
         break;
 
       case 'SettingsUpdated':
-        final rawData = json['data'];
-        final data = rawData is String
-            ? jsonDecode(rawData) as Map<String, dynamic>
-            : rawData as Map<String, dynamic>;
-
-        if (!mounted) return;
         setState(() {
-          _gameSettings.mode =
-              (data['category'] as String?) ?? _gameSettings.mode;
+          _gameSettings.mode = _resolveValidMode(data['category'] as String?);
           _gameSettings.timeLimit =
               (data['time_limit'] as String?) ?? _gameSettings.timeLimit;
           _maxPlayers = (data['max_players'] as int?) ?? _maxPlayers;
+          _questionsReady = _parseBool(data['questions_ready']);
+
+          final rawQuestions = data['questions'] as List<dynamic>?;
+          if (rawQuestions != null && rawQuestions.isNotEmpty) {
+            _lobbyQuestions = rawQuestions
+                .map((q) => Map<String, dynamic>.from(q as Map))
+                .toList();
+          }
         });
         break;
 
       case 'PlayerLeft':
-        final rawData = json['data'];
-        final data = rawData is String
-            ? jsonDecode(rawData) as Map<String, dynamic>
-            : rawData as Map<String, dynamic>;
-
         final rawPlayers = (data['all_players'] as List<dynamic>?) ?? [];
         final newHostId = data['new_host_id'] as int?;
 
         if (!mounted) return;
 
-        // Cek apakah player ini sendiri yang jadi host baru
         if (newHostId != null && newHostId == _playerId) {
           setState(() {
             _isHost = true;
@@ -414,36 +350,19 @@ class _LobbyScreenState extends State<LobbyScreen>
         break;
 
       case 'ChatMessageSent':
-        final rawData = json['data'];
-        final data = rawData is String
-            ? jsonDecode(rawData) as Map<String, dynamic>
-            : rawData as Map<String, dynamic>;
-
         final sender = (data['username'] as String?) ?? '';
         final message = (data['message'] as String?) ?? '';
 
-        // Jangan tampilkan ulang pesan dari diri sendiri
-        // (sudah ditampilkan secara optimistic di chat_widget)
         if (sender != _username) {
           _chatKey.currentState?.receiveMessage(sender, message);
         }
         break;
 
       case 'GameStarted':
-        final rawData = json['data'];
-        final data = rawData is String
-            ? jsonDecode(rawData) as Map<String, dynamic>
-            : rawData as Map<String, dynamic>;
-
         _navigateToGame(data);
         break;
 
-      case 'pusher:pong':
-        debugPrint('Pong received ✓');
-        break;
-
       case 'PlayerOffline':
-        final data = _decodeData(json['data']);
         final rawPlayers = data['all_players'] as List<dynamic>? ?? [];
         final newHostId = data['new_host_id'] as int?;
 
@@ -457,7 +376,6 @@ class _LobbyScreenState extends State<LobbyScreen>
               .map((p) => PlayerModel.fromJson(Map<String, dynamic>.from(p)))
               .toList();
         });
-
         break;
     }
   }
@@ -533,11 +451,55 @@ class _LobbyScreenState extends State<LobbyScreen>
     });
     try {
       await ApiService.leaveRoom(roomCode: _roomCode, playerId: _playerId);
+      WebSocketService.instance.unsubscribeCurrentRoom();
+      WebSocketService.instance.disconnect();
       if (mounted) Navigator.pushReplacementNamed(context, '/');
     } catch (e) {
       _showError(e.toString().replaceAll('Exception: ', ''));
     } finally {
       if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _onBackPressed() async {
+    if (_isShowingLeaveDialog || _isLoading) return;
+    _isShowingLeaveDialog = true;
+
+    final shouldLeave = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text(
+          'Keluar dari Room?',
+          style: TextStyle(fontWeight: FontWeight.w700),
+        ),
+        content: const Text(
+          'Kamu akan meninggalkan room ini dan kembali ke halaman utama.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Batal'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text(
+              'Ya, Keluar',
+              style: TextStyle(
+                color: Color(0xFFFF0000),
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    _isShowingLeaveDialog = false;
+
+    if (shouldLeave == true) {
+      await _handleLeaveRoom();
     }
   }
 
@@ -553,6 +515,14 @@ class _LobbyScreenState extends State<LobbyScreen>
 
   void _navigateToGame(Map<String, dynamic> data) {
     AudioService.instance.playGameMusic();
+
+    // Soal dari GameStarted event (paling fresh),
+    // fallback ke _lobbyQuestions kalau ada
+    final rawQuestions = data['questions'] as List<dynamic>?;
+    final questions = rawQuestions != null && rawQuestions.isNotEmpty
+        ? rawQuestions.map((q) => Map<String, dynamic>.from(q as Map)).toList()
+        : _lobbyQuestions;
+
     Navigator.pushReplacementNamed(
       context,
       '/game',
@@ -563,13 +533,13 @@ class _LobbyScreenState extends State<LobbyScreen>
         'category': data['category'] ?? _gameSettings.mode,
         'time_limit': data['time_limit'] ?? _gameSettings.timeLimit,
         'player_id': _playerId,
+        'questions': questions, // ← baru
         'players': _players
             .map(
               (p) => {
-                // ← TAMBAHAN INI
                 'username': p.username,
                 'is_host': p.isHost,
-                'color_avatar': p.colorAvatar, // ← baru
+                'color_avatar': p.colorAvatar,
                 'lobby_position': p.lobbyPosition,
               },
             )
@@ -580,28 +550,35 @@ class _LobbyScreenState extends State<LobbyScreen>
 
   @override
   Widget build(BuildContext context) {
-    return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: SystemUiOverlayStyle.light,
-      child: Scaffold(
-        backgroundColor: Colors.transparent,
-        body: Stack(
-          children: [
-            _buildBackground(),
-            FadeTransition(opacity: _fadeIn, child: _buildBody()),
-            ChatWidget(
-              key: _chatKey,
-              username: _username,
-              playerNames: _players.map((p) => p.username).toList(),
-              roomCode: _roomCode, // ← tambah
-              currentUsername: _username,
-            ),
-            if (_isLoading || _isLoadingRoom)
-              _LoadingOverlay(
-                status: _isLoadingRoom ? 'Memuat room...' : _status,
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (didPop) return;
+        _onBackPressed();
+      },
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: SystemUiOverlayStyle.light,
+        child: Scaffold(
+          backgroundColor: Colors.transparent,
+          body: Stack(
+            children: [
+              _buildBackground(),
+              FadeTransition(opacity: _fadeIn, child: _buildBody()),
+              ChatWidget(
+                key: _chatKey,
+                username: _username,
+                playerNames: _players.map((p) => p.username).toList(),
+                roomCode: _roomCode,
+                currentUsername: _username,
               ),
-            if (_error != null) _buildErrorToast(),
-            if (_success != null) _buildSuccessToast(),
-          ],
+              if (_isLoading || _isLoadingRoom)
+                _LoadingOverlay(
+                  status: _isLoadingRoom ? 'Memuat room...' : _status,
+                ),
+              if (_error != null) _buildErrorToast(),
+              if (_success != null) _buildSuccessToast(),
+            ],
+          ),
         ),
       ),
     );
@@ -727,12 +704,19 @@ class _LobbyScreenState extends State<LobbyScreen>
   Widget _buildPlayerList() {
     final onlinePlayers = _players.where((p) => p.isOnline).length;
     return Container(
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.only(
+        borderRadius: const BorderRadius.only(
           topLeft: Radius.circular(16),
           topRight: Radius.circular(16),
         ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.08),
+            blurRadius: 16,
+            offset: const Offset(0, -4),
+          ),
+        ],
       ),
       padding: const EdgeInsets.all(12),
       child: Column(
@@ -826,6 +810,13 @@ class _LobbyScreenState extends State<LobbyScreen>
       decoration: BoxDecoration(
         color: const Color(0xFFFF0000),
         borderRadius: BorderRadius.circular(12),
+        boxShadow: [
+          BoxShadow(
+            color: const Color(0xFFFF0000).withOpacity(0.25),
+            blurRadius: 10,
+            offset: const Offset(0, 3),
+          ),
+        ],
       ),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -957,6 +948,7 @@ class _LobbyScreenState extends State<LobbyScreen>
   }
 
   Widget _buildSidebar() {
+    debugPrint("_questionsReady = $_questionsReady");
     if (_isHost) {
       final allOnline =
           _players.isNotEmpty && _players.every((p) => p.isOnline);
@@ -968,7 +960,15 @@ class _LobbyScreenState extends State<LobbyScreen>
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: _buildStartButton(),
           ),
-          if (_players.length < 2)
+          if (!_questionsReady)
+            const Padding(
+              padding: EdgeInsets.only(top: 6),
+              child: Text(
+                'Menyiapkan soal...',
+                style: TextStyle(color: Color(0xFFEF4444), fontSize: 13),
+              ),
+            )
+          else if (_players.length < 2)
             const Padding(
               padding: EdgeInsets.only(top: 6),
               child: Text(
@@ -1004,7 +1004,14 @@ class _LobbyScreenState extends State<LobbyScreen>
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.black, width: 1),
+        border: Border.all(color: Colors.black.withOpacity(0.85), width: 1),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.10),
+            blurRadius: 14,
+            offset: const Offset(0, 6),
+          ),
+        ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1025,14 +1032,7 @@ class _LobbyScreenState extends State<LobbyScreen>
           const SizedBox(height: 4),
           _buildDropdown(
             value: _gameSettings.mode,
-            items: const [
-              'Bahasa Jawa',
-              'Bahasa Sunda',
-              'Bahasa Batak',
-              'Bahasa Madura',
-              'Bahasa Aceh',
-              'Semua Bahasa',
-            ],
+            items: _validLanguages,
             onChanged: (val) {
               setState(() => _gameSettings.mode = val!);
               _broadcastSettings();
@@ -1058,50 +1058,88 @@ class _LobbyScreenState extends State<LobbyScreen>
             textColor: Colors.black,
           ),
           const SizedBox(height: 16),
-          const Text(
-            'Jumlah Player',
-            style: TextStyle(color: Colors.black, fontSize: 13),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text(
+                'Jumlah Player',
+                style: TextStyle(color: Colors.black, fontSize: 13),
+              ),
+              Text(
+                'Maks. 10 player',
+                style: TextStyle(color: Colors.grey[500], fontSize: 11.5),
+              ),
+            ],
           ),
           const SizedBox(height: 8),
           Row(
             children: [
               GestureDetector(
-                onTap: _decreaseMaxPlayers,
+                onTap: _maxPlayers > _players.length && _maxPlayers > 2
+                    ? _decreaseMaxPlayers
+                    : null,
                 child: Container(
                   width: 32,
                   height: 32,
                   decoration: BoxDecoration(
-                    color: Colors.grey[400]?.withOpacity(0.20),
+                    color: (_maxPlayers > _players.length && _maxPlayers > 2)
+                        ? Colors.grey[400]?.withOpacity(0.20)
+                        : Colors.grey[200],
                     borderRadius: BorderRadius.circular(8),
                   ),
-                  child: const Icon(
+                  child: Icon(
                     Icons.remove,
                     size: 16,
-                    color: Colors.black,
+                    color: (_maxPlayers > _players.length && _maxPlayers > 2)
+                        ? Colors.black
+                        : Colors.grey[400],
                   ),
                 ),
               ),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Text(
-                  '$_maxPlayers',
-                  style: const TextStyle(
-                    color: Colors.black,
-                    fontWeight: FontWeight.w500,
-                    fontSize: 16,
-                  ),
+                child: Column(
+                  children: [
+                    Text(
+                      '$_maxPlayers',
+                      style: const TextStyle(
+                        color: Colors.black,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 18,
+                      ),
+                    ),
+                    Text(
+                      'dari 10',
+                      style: TextStyle(color: Colors.grey[400], fontSize: 10),
+                    ),
+                  ],
                 ),
               ),
               GestureDetector(
-                onTap: _increaseMaxPlayers,
+                onTap: _maxPlayers < 10 ? _increaseMaxPlayers : null,
                 child: Container(
                   width: 32,
                   height: 32,
                   decoration: BoxDecoration(
-                    color: const Color(0xFF201658),
+                    color: _maxPlayers < 10
+                        ? const Color(0xFF201658)
+                        : Colors.grey[300],
                     borderRadius: BorderRadius.circular(8),
+                    boxShadow: _maxPlayers < 10
+                        ? [
+                            BoxShadow(
+                              color: const Color(0xFF201658).withOpacity(0.3),
+                              blurRadius: 6,
+                              offset: const Offset(0, 2),
+                            ),
+                          ]
+                        : null,
                   ),
-                  child: const Icon(Icons.add, size: 16, color: Colors.white),
+                  child: Icon(
+                    Icons.add,
+                    size: 16,
+                    color: _maxPlayers < 10 ? Colors.white : Colors.grey[500],
+                  ),
                 ),
               ),
             ],
@@ -1150,7 +1188,7 @@ class _LobbyScreenState extends State<LobbyScreen>
   Widget _buildStartButton() {
     final onlinePlayers = _players.where((p) => p.isOnline).length;
     final allOnline = _players.isNotEmpty && _players.every((p) => p.isOnline);
-    final canStart = onlinePlayers >= 2 && allOnline;
+    final canStart = onlinePlayers >= 2 && allOnline && _questionsReady;
     return SizedBox(
       width: double.infinity,
       child: ElevatedButton(
@@ -1162,7 +1200,8 @@ class _LobbyScreenState extends State<LobbyScreen>
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
           ),
-          elevation: 0,
+          elevation: canStart ? 4 : 0,
+          shadowColor: const Color(0xFF201658).withOpacity(0.4),
         ),
         child: const Row(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -1188,7 +1227,14 @@ class _LobbyScreenState extends State<LobbyScreen>
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.black, width: 1),
+        border: Border.all(color: Colors.black.withOpacity(0.85), width: 1),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.10),
+            blurRadius: 14,
+            offset: const Offset(0, 6),
+          ),
+        ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1249,7 +1295,14 @@ class _LobbyScreenState extends State<LobbyScreen>
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.black, width: 1),
+        border: Border.all(color: Colors.black.withOpacity(0.85), width: 1),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.10),
+            blurRadius: 14,
+            offset: const Offset(0, 6),
+          ),
+        ],
       ),
       child: Column(
         children: [
@@ -1315,7 +1368,8 @@ class _LobbyScreenState extends State<LobbyScreen>
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(12),
           ),
-          elevation: 0,
+          elevation: 3,
+          shadowColor: const Color(0xFFFF0000).withOpacity(0.35),
         ),
         child: const Text(
           'Keluar Room',
