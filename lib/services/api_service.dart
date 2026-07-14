@@ -223,6 +223,23 @@ class ApiService {
         DateTime.now().millisecondsSinceEpoch;
   }
 
+  static Future<void> kickPlayer({
+    required String roomCode,
+    required int requesterId,
+    required int targetId,
+  }) async {
+    final res = await http.post(
+      Uri.parse('$_baseUrl/rooms/$roomCode/kick'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({'requester_id': requesterId, 'target_id': targetId}),
+    );
+
+    if (res.statusCode != 200) {
+      final body = jsonDecode(res.body);
+      throw Exception(body['message'] ?? 'Gagal mengeluarkan player');
+    }
+  }
+
   // ── Helper: lempar exception kalau status bukan 2xx ──
   static void _checkStatus(http.Response res) {
     if (res.statusCode >= 400) {

@@ -509,44 +509,46 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
 
   Widget _buildLogoSection(double w) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.only(top: 120, bottom: 8),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Stack(
-            alignment: Alignment.bottomCenter,
-            clipBehavior: Clip.none,
-            children: [
-              // Frame.png — ini yang dianimasikan (float + rotate)
-              AnimatedBuilder(
-                animation: _floatCtrl,
-                builder: (_, child) {
-                  return Transform.translate(
-                    offset: Offset(0, _floatY.value),
-                    child: Transform.rotate(
-                      angle: _floatRotate.value,
-                      child: child,
-                    ),
-                  );
-                },
-                child: Image.asset(
-                  'assets/image/Frame.png',
-                  width: w * 0.80,
-                  fit: BoxFit.contain,
+          SizedBox(
+            height: 240, // tinggi tetap, tidak lagi ikut rasio asli Frame.png
+            child: Stack(
+              alignment: Alignment.bottomCenter,
+              clipBehavior: Clip.none,
+              children: [
+                // Frame.png — dianimasikan (float + rotate), sekarang di-contain dalam box tetap
+                AnimatedBuilder(
+                  animation: _floatCtrl,
+                  builder: (_, child) {
+                    return Transform.translate(
+                      offset: Offset(0, _floatY.value),
+                      child: Transform.rotate(
+                        angle: _floatRotate.value,
+                        child: child,
+                      ),
+                    );
+                  },
+                  child: Image.asset(
+                    'assets/image/Frame.png',
+                    fit: BoxFit.contain,
+                  ),
                 ),
-              ),
-              // dialogen.png — statis, TIDAK ikut animasi
-              Positioned(
-                bottom: 0,
-                child: Image.asset(
-                  'assets/image/dialogen.png',
-                  width: 192,
-                  fit: BoxFit.contain,
+                // dialogen.png — statis
+                Positioned(
+                  bottom: -30,
+                  child: Image.asset(
+                    'assets/image/dialogen.png',
+                    width: 192,
+                    fit: BoxFit.contain,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 40),
           RichText(
             textAlign: TextAlign.center,
             text: const TextSpan(

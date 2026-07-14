@@ -88,13 +88,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
             title: 'Kebijakan Privasi',
             onTap: () => _openUrl('/privacy-policy'),
           ),
-          // _tile(
-          //   icon: Icons.description_outlined,
-          //   iconColor: const Color(0xFF201658),
-          //   bgColor: const Color(0xFFEDE9FE),
-          //   title: 'Syarat & Ketentuan',
-          //   onTap: () => _openUrl('/terms'),
-          // ),
+          _tile(
+            icon: Icons.description_outlined,
+            iconColor: const Color(0xFFD97706),
+            bgColor: const Color(0xFFFEF3C7),
+            title: 'Syarat & Ketentuan',
+            onTap: () => _openUrl('/terms'),
+          ),
           _tile(
             icon: Icons.bug_report_outlined,
             iconColor: const Color(0xFFDC2626),

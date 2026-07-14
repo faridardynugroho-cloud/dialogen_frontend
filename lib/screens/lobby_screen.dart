@@ -16,6 +16,7 @@ Color hexToColor(String hex) {
 
 // Model data player
 class PlayerModel {
+  final int id;
   final String username;
   final bool isHost;
   final bool isOnline;
@@ -23,6 +24,7 @@ class PlayerModel {
   final int lobbyPosition;
 
   const PlayerModel({
+    required this.id,
     required this.username,
     required this.isHost,
     this.isOnline = true,
@@ -33,6 +35,7 @@ class PlayerModel {
   // Buat dari JSON response Laravel
   factory PlayerModel.fromJson(Map<String, dynamic> json) {
     return PlayerModel(
+      id: (json['id'] as int?) ?? 0,
       username: json['username'] as String,
       isHost: (json['is_host'] as bool?) ?? false,
       colorAvatar: (json['color_avatar'] as String?) ?? '#FFB4B4',
@@ -377,6 +380,22 @@ class _LobbyScreenState extends State<LobbyScreen>
               .toList();
         });
         break;
+
+      case 'PlayerKicked':
+        final kickedId = data['kicked_player_id'] as int?;
+
+        if (kickedId != null && kickedId == _playerId) {
+          _handleBeingKicked();
+          return;
+        }
+
+        final rawPlayers = data['all_players'] as List<dynamic>? ?? [];
+        setState(() {
+          _players = rawPlayers
+              .map((p) => PlayerModel.fromJson(Map<String, dynamic>.from(p)))
+              .toList();
+        });
+        break;
     }
   }
 
@@ -459,6 +478,77 @@ class _LobbyScreenState extends State<LobbyScreen>
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
+  }
+
+  Future<void> _handleKickPlayer(PlayerModel player) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text(
+          'Keluarkan Player?',
+          style: TextStyle(fontWeight: FontWeight.w700),
+        ),
+        content: Text('${player.username} akan dikeluarkan dari room ini.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Batal'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text(
+              'Ya, Keluarkan',
+              style: TextStyle(
+                color: Color(0xFFFF0000),
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm != true) return;
+
+    try {
+      await ApiService.kickPlayer(
+        roomCode: _roomCode,
+        requesterId: _playerId,
+        targetId: player.id,
+      );
+      // list player bakal ke-update otomatis lewat event WS PlayerKicked
+    } catch (e) {
+      _showError(e.toString().replaceAll('Exception: ', ''));
+    }
+  }
+
+  Future<void> _handleBeingKicked() async {
+    if (!mounted) return;
+    WebSocketService.instance.unsubscribeCurrentRoom();
+    WebSocketService.instance.disconnect();
+
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text(
+          'Dikeluarkan dari Room',
+          style: TextStyle(fontWeight: FontWeight.w700),
+        ),
+        content: const Text('Host telah mengeluarkanmu dari room ini.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
+
+    if (mounted) Navigator.pushReplacementNamed(context, '/');
   }
 
   Future<void> _onBackPressed() async {
@@ -804,128 +894,169 @@ class _LobbyScreenState extends State<LobbyScreen>
 
   Widget _buildPlayerTile(PlayerModel player) {
     final isReady = player.isOnline;
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: const Color(0xFFFF0000),
-        borderRadius: BorderRadius.circular(12),
-        boxShadow: [
-          BoxShadow(
-            color: const Color(0xFFFF0000).withOpacity(0.25),
-            blurRadius: 10,
-            offset: const Offset(0, 3),
+    final canKick = _isHost && !player.isHost;
+
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Container(
+          margin: const EdgeInsets.only(bottom: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: const Color(0xFFFF0000),
+            borderRadius: BorderRadius.circular(12),
+            boxShadow: [
+              BoxShadow(
+                color: const Color(0xFFFF0000).withOpacity(0.25),
+                blurRadius: 10,
+                offset: const Offset(0, 3),
+              ),
+            ],
           ),
-        ],
-      ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Row(
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Stack(
-                clipBehavior: Clip.none,
+              Row(
                 children: [
-                  Container(
-                    width: 48,
-                    height: 48,
-                    decoration: BoxDecoration(
-                      color: hexToColor(player.colorAvatar),
-                      shape: BoxShape.circle,
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withOpacity(0.15),
-                          blurRadius: 4,
+                  Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      Container(
+                        width: 48,
+                        height: 48,
+                        decoration: BoxDecoration(
+                          color: hexToColor(player.colorAvatar),
+                          shape: BoxShape.circle,
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withOpacity(0.15),
+                              blurRadius: 4,
+                            ),
+                          ],
                         ),
-                      ],
-                    ),
-                    child: Center(
-                      child: Text(
-                        player.username.substring(0, 1).toUpperCase(),
+                        child: Center(
+                          child: Text(
+                            player.username.substring(0, 1).toUpperCase(),
+                            style: const TextStyle(
+                              color: Colors.black,
+                              fontWeight: FontWeight.w700,
+                              fontSize: 18,
+                            ),
+                          ),
+                        ),
+                      ),
+                      Positioned(
+                        bottom: -2,
+                        right: -2,
+                        child: Container(
+                          width: 20,
+                          height: 20,
+                          decoration: BoxDecoration(
+                            color: player.isHost
+                                ? const Color(0xFFFBBF24)
+                                : const Color(0xFF4ADE80),
+                            shape: BoxShape.circle,
+                            border: Border.all(color: Colors.white, width: 2),
+                          ),
+                          child: Icon(
+                            player.isHost
+                                ? Icons.star_rounded
+                                : Icons.check_rounded,
+                            color: Colors.white,
+                            size: 11,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(width: 12),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        player.username,
                         style: const TextStyle(
-                          color: Colors.black,
-                          fontWeight: FontWeight.w700,
-                          fontSize: 18,
+                          color: Colors.white,
+                          fontWeight: FontWeight.w500,
+                          fontSize: 14,
                         ),
                       ),
-                    ),
-                  ),
-                  Positioned(
-                    bottom: -2,
-                    right: -2,
-                    child: Container(
-                      width: 20,
-                      height: 20,
-                      decoration: BoxDecoration(
-                        color: player.isHost
-                            ? const Color(0xFFFBBF24)
-                            : const Color(0xFF4ADE80),
-                        shape: BoxShape.circle,
-                        border: Border.all(color: Colors.white, width: 2),
+                      Text(
+                        player.isHost ? 'Host' : 'Player',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                        ),
                       ),
-                      child: Icon(
-                        player.isHost
-                            ? Icons.star_rounded
-                            : Icons.check_rounded,
-                        color: Colors.white,
-                        size: 11,
-                      ),
-                    ),
+                    ],
                   ),
                 ],
               ),
-              const SizedBox(width: 12),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+              // ── Status: loading spinner atau online dot ──
+              Row(
                 children: [
-                  Text(
-                    player.username,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w500,
-                      fontSize: 14,
+                  if (!isReady) ...[
+                    SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white.withOpacity(0.8),
+                      ),
                     ),
-                  ),
-                  Text(
-                    player.isHost ? 'Host' : 'Player',
-                    style: const TextStyle(color: Colors.white, fontSize: 12),
-                  ),
+                    const SizedBox(width: 6),
+                    Text(
+                      'Loading...',
+                      style: TextStyle(
+                        color: Colors.white.withOpacity(0.8),
+                        fontSize: 12,
+                      ),
+                    ),
+                  ] else ...[
+                    _PulseDot(),
+                    const SizedBox(width: 6),
+                    const Text(
+                      'Online',
+                      style: TextStyle(color: Colors.white, fontSize: 12),
+                    ),
+                  ],
                 ],
               ),
             ],
           ),
-          // ── Status: loading spinner atau online dot ──
-          Row(
-            children: [
-              if (!isReady) ...[
-                SizedBox(
-                  width: 14,
-                  height: 14,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: Colors.white.withOpacity(0.8),
+        ),
+        if (canKick)
+          Positioned(
+            top: -6,
+            right: -6,
+            child: GestureDetector(
+              onTap: () => _handleKickPlayer(player),
+              child: Container(
+                width: 22,
+                height: 22,
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: const Color(0xFFFF0000),
+                    width: 1.5,
                   ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withOpacity(0.15),
+                      blurRadius: 4,
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 6),
-                Text(
-                  'Loading...',
-                  style: TextStyle(
-                    color: Colors.white.withOpacity(0.8),
-                    fontSize: 12,
-                  ),
+                child: const Icon(
+                  Icons.close_rounded,
+                  color: Color(0xFFFF0000),
+                  size: 14,
                 ),
-              ] else ...[
-                _PulseDot(),
-                const SizedBox(width: 6),
-                const Text(
-                  'Online',
-                  style: TextStyle(color: Colors.white, fontSize: 12),
-                ),
-              ],
-            ],
+              ),
+            ),
           ),
-        ],
-      ),
+      ],
     );
   }
 

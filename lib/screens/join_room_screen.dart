@@ -421,7 +421,7 @@ class _JoinRoomScreenState extends State<JoinRoomScreen>
         SizedBox(
           height: topPadding + 320,
           child: Align(
-            alignment: Alignment.bottomCenter,
+            alignment: Alignment.topCenter,
             child: Padding(
               padding: const EdgeInsets.only(bottom: 8),
               child: _buildLogoSection(w),
@@ -431,7 +431,7 @@ class _JoinRoomScreenState extends State<JoinRoomScreen>
         Expanded(
           child: SingleChildScrollView(
             physics: const ClampingScrollPhysics(),
-            padding: const EdgeInsets.fromLTRB(24, 12, 24, 48),
+            padding: const EdgeInsets.fromLTRB(24, 20, 24, 48),
             child: Center(
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 448),
@@ -457,23 +457,26 @@ class _JoinRoomScreenState extends State<JoinRoomScreen>
   }
 
   Widget _buildLogoSection(double w) {
-    return Stack(
-      alignment: Alignment.bottomCenter,
-      children: [
-        Image.asset(
-          'assets/image/Frame.png',
-          width: w * 0.80,
-          fit: BoxFit.contain,
+    return Padding(
+      padding: const EdgeInsets.only(top: 140, bottom: 8),
+      child: SizedBox(
+        height: 240,
+        child: Stack(
+          alignment: Alignment.bottomCenter,
+          clipBehavior: Clip.none,
+          children: [
+            Image.asset('assets/image/Frame.png', fit: BoxFit.contain),
+            Positioned(
+              bottom: -20,
+              child: Image.asset(
+                'assets/image/dialogen.png',
+                width: 192,
+                fit: BoxFit.contain,
+              ),
+            ),
+          ],
         ),
-        Positioned(
-          bottom: 0,
-          child: Image.asset(
-            'assets/image/dialogen.png',
-            width: 192,
-            fit: BoxFit.contain,
-          ),
-        ),
-      ],
+      ),
     );
   }
 
