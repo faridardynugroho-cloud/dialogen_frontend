@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../config/app_config.dart';
 
+class RoomNotFoundException implements Exception {}
+
 class ApiService {
   static const String _baseUrl = AppConfig.apiBaseUrl;
 
@@ -186,6 +188,9 @@ class ApiService {
     if (response.statusCode == 200) {
       final data = jsonDecode(response.body) as Map<String, dynamic>;
       return (data['available'] as bool?) ?? false;
+    }
+    if (response.statusCode == 404) {
+      throw RoomNotFoundException();
     }
     return false;
   }

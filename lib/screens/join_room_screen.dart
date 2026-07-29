@@ -116,17 +116,31 @@ class _JoinRoomScreenState extends State<JoinRoomScreen>
     // Tunggu 500ms setelah berhenti ketik baru cek ke server
     _debounceTimer = Timer(const Duration(milliseconds: 500), () async {
       if (!mounted) return;
-      final result = await ApiService.checkUsername(
-        roomCode: _room,
-        username: text,
-      );
-      if (!mounted) return;
-      // Pastikan teks belum berubah saat response balik
-      if (_usernameCtrl.text.trim() == text) {
+      try {
+        final result = await ApiService.checkUsername(
+          roomCode: _room,
+          username: text,
+        );
+        if (!mounted) return;
+        if (_usernameCtrl.text.trim() == text) {
+          setState(() {
+            _usernameAvailable = result;
+            _isCheckingUsername = false;
+          });
+        }
+      } on RoomNotFoundException {
+        if (!mounted) return;
         setState(() {
-          _usernameAvailable = result;
           _isCheckingUsername = false;
+          _usernameAvailable = null;
         });
+        _showError('Room tidak ditemukan');
+        Future.delayed(const Duration(seconds: 2), () {
+          if (mounted) Navigator.pushReplacementNamed(context, '/');
+        });
+      } catch (e) {
+        if (!mounted) return;
+        setState(() => _isCheckingUsername = false);
       }
     });
   }
