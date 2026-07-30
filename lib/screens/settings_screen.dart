@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../config/app_config.dart';
+import '../services/uuid_service.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -40,6 +41,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
       );
     }
   }
+
+    Future<void> _openFeedbackUrl() async {
+   HapticFeedback.selectionClick();
+   final deviceUuid = await UuidService.getOrCreate();
+   final uri = Uri.parse('${AppConfig.websiteUrl}/feedback').replace(
+     queryParameters: {
+       'version': _version,
+       'build': _buildNumber,
+       'platform': Theme.of(context).platform == TargetPlatform.iOS ? 'ios' : 'android',
+       'uuid': deviceUuid,
+     },
+   );
+   if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+     if (!mounted) return;
+     ScaffoldMessenger.of(context).showSnackBar(
+       const SnackBar(content: Text('Tidak bisa membuka halaman.')),
+     );
+   }
+ }
 
   void _copyDebugInfo() {
     HapticFeedback.mediumImpact();
@@ -100,7 +120,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             iconColor: const Color(0xFFDC2626),
             bgColor: const Color(0xFFFFE4E4),
             title: 'Laporkan Bug / Kirim Masukan',
-            onTap: () => _openUrl('/feedback'),
+            onTap: _openFeedbackUrl,
           ),
           const SizedBox(height: 8),
           _sectionLabel('Lainnya'),
@@ -128,7 +148,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ),
             subtitle: Text(
-              'v$_version${_buildNumber.isNotEmpty ? "+$_buildNumber" : ""}',
+              'v$_version${_buildNumber.isNotEmpty ? "$_buildNumber" : ""}',
               style: const TextStyle(fontSize: 12, color: Color(0xFF6B7280)),
             ),
           ),
