@@ -88,4 +88,4 @@ flutter build appbundle
 
 ## Kontak
 
-[ISI nama lengkap] — [ISI email] — [ISI LinkedIn]
+Farid Ardy Nugroho — faridardynugroho@gmail.com
