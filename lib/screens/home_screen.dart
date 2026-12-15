@@ -783,7 +783,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                       elevation: 0,
                     ),
                     child: const Text(
-                      'Join Now',
+                      'Gabung Sekarang',
                       style: TextStyle(
                         color: Colors.white,
                         fontSize: 16,

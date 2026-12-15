@@ -119,7 +119,7 @@ class _CreateRoomScreenState extends State<CreateRoomScreen>
     final username = _usernameCtrl.text.trim();
     final uuid = await UuidService.getOrCreate();
     if (username.isEmpty) {
-      _showError('Username tidak boleh kosong!');
+      _showError('Nickname tidak boleh kosong!');
       return;
     }
 
@@ -217,8 +217,8 @@ class _CreateRoomScreenState extends State<CreateRoomScreen>
               const SizedBox(height: 16),
               _helpItem(
                 Icons.person_outline,
-                'Pilih Username',
-                'Masukkan nama yang mudah diingat. Username ini akan terlihat oleh semua peserta yang bergabung ke room kamu.',
+                'Pilih Nickname',
+                'Masukkan nama yang mudah diingat. Nickname ini akan terlihat oleh semua peserta yang bergabung ke room kamu.',
               ),
               const SizedBox(height: 12),
               _helpItem(
@@ -439,7 +439,7 @@ class _CreateRoomScreenState extends State<CreateRoomScreen>
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const Text(
-          'Username',
+          'Nickname',
           style: TextStyle(
             color: Colors.black,
             fontSize: 16,
@@ -453,7 +453,7 @@ class _CreateRoomScreenState extends State<CreateRoomScreen>
           onSubmitted: (_) => _next(),
           style: const TextStyle(color: Colors.black),
           decoration: InputDecoration(
-            hintText: 'Username',
+            hintText: 'Nickname',
             hintStyle: const TextStyle(color: Color(0xFF6B7280)),
             filled: true,
             fillColor: const Color(0xFFEAEAEA),
@@ -495,7 +495,7 @@ class _CreateRoomScreenState extends State<CreateRoomScreen>
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             Text(
-              'Username akan ditampilkan kepada peserta lain',
+              'Nickname akan ditampilkan kepada peserta lain',
               style: TextStyle(
                 color: Colors.grey[800]?.withOpacity(0.70),
                 fontSize: 11,
@@ -570,7 +570,7 @@ class _CreateRoomScreenState extends State<CreateRoomScreen>
                 SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    'Pilih username yang mudah diingat dan unik. Username akan digunakan untuk identitas Anda dalam sesi quiz.',
+                    'Pilih nickname yang mudah diingat dan unik. Nickname akan digunakan untuk identitas Anda dalam sesi quiz.',
                     style: TextStyle(color: Color(0xFF4B5563), fontSize: 11),
                   ),
                 ),

@@ -191,7 +191,7 @@ class _JoinRoomScreenState extends State<JoinRoomScreen>
     final username = _usernameCtrl.text.trim();
     final uuid = await UuidService.getOrCreate();
     if (username.isEmpty) {
-      _showError('Username tidak boleh kosong!');
+      _showError('Nickname tidak boleh kosong!');
       return;
     }
     if (_isLoading) return;
@@ -287,8 +287,8 @@ class _JoinRoomScreenState extends State<JoinRoomScreen>
               const SizedBox(height: 12),
               _helpItem(
                 Icons.person_outline,
-                'Pilih Username',
-                'Masukkan nama yang mudah dikenali. Username ini akan dilihat oleh host dan peserta lain selama sesi quiz berlangsung.',
+                'Pilih Nickname',
+                'Masukkan nama yang mudah dikenali. Nickname ini akan dilihat oleh host dan peserta lain selama sesi quiz berlangsung.',
               ),
               const SizedBox(height: 12),
               _helpItem(
@@ -572,7 +572,7 @@ class _JoinRoomScreenState extends State<JoinRoomScreen>
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const Text(
-          'Username',
+          'Nickname',
           style: TextStyle(
             color: Colors.black,
             fontSize: 16,
@@ -586,7 +586,7 @@ class _JoinRoomScreenState extends State<JoinRoomScreen>
           onSubmitted: (_) => _goLobby(),
           style: const TextStyle(color: Colors.black),
           decoration: InputDecoration(
-            hintText: 'Username',
+            hintText: 'Nickname',
             hintStyle: const TextStyle(color: Color(0xFF6B7280)),
             filled: true,
             fillColor: const Color(0xFFEAEAEA),
@@ -628,7 +628,7 @@ class _JoinRoomScreenState extends State<JoinRoomScreen>
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             Text(
-              'Username akan ditampilkan kepada peserta lain',
+              'Nickname akan ditampilkan kepada peserta lain',
               style: TextStyle(
                 color: Colors.grey[800]?.withOpacity(0.70),
                 fontSize: 11,
@@ -733,7 +733,7 @@ class _JoinRoomScreenState extends State<JoinRoomScreen>
                 SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    'Pilih username yang mudah diingat dan unik. Username akan digunakan untuk identitas Anda dalam sesi quiz.',
+                    'Pilih nickname yang mudah diingat dan unik. Nickname akan digunakan untuk identitas Anda dalam sesi quiz.',
                     style: TextStyle(color: Color(0xFF4B5563), fontSize: 11),
                   ),
                 ),
